@@ -1,0 +1,13 @@
+{
+    "name": "traderspost-java-server",
+    "description": "The server of a trading app on TradersPost, in Java",
+    "server": {
+        "language": "java",
+        "folder": ".",
+        "install": ["mvn", "--quiet", "compile"],
+        "start": ["mvn", "--quiet", "compile", "exec:java"],
+        "demo": ["mvn", "--quiet", "compile", "exec:java", "-Dexec.args=--demo"],
+        "test": ["mvn", "--quiet", "test"],
+        "nameIn": ["pom.xml", "src/main/java/app/App.java", "README.md"]
+    }
+}
