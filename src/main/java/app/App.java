@@ -1,112 +1,78 @@
 package app;
 
-import app.Gate.Answer;
-import app.Gate.Refused;
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
-import io.traderspost.TradersPostApiException;
-import io.traderspost.TradersPostException;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.util.List;
+import io.traderspost.Scope;
+import io.traderspost.relay.Allow;
+import io.traderspost.relay.Answer;
+import io.traderspost.relay.Change;
+import io.traderspost.relay.Person;
+import io.traderspost.relay.Relay;
+import io.traderspost.relay.Request;
+import io.traderspost.relay.Store;
+import io.traderspost.stream.StreamEvent;
+import io.traderspost.stream.StreamSubscription;
 import java.util.Map;
-import java.util.concurrent.Executors;
 
+/** Your own code. Your server starts here. It may wait, such as for a database: each of these runs in a virtual thread of its own. */
 final class App {
-    // Where a sign-in may go back to: the client of this app, in a browser on this computer and on a phone. The last is the `scheme` in its app.json.
-    private static final String CLIENT_ADDRESSES = "http://localhost/ http://127.0.0.1/ com.example.traderspostjavaserver://signed-in";
+    // What the client may call: it can read everything, and open the live data. Anything else is refused, orders too. Add what your app needs, one line
+    // each, such as new Allow("POST", "/v1/connection-accounts/[^/]+/orders"). The whole path has to match.
+    static final Allow[] ALLOWED = {
+        new Allow("GET", "/v1(/[A-Za-z0-9%][A-Za-z0-9._~:=!%-]*)+"),
+        new Allow("POST", "/v1/streaming/sessions"),
+    };
 
-    final Gate gate;
+    // What the client may ask for. Trading with real money is not in it.
+    private static final Scope[] SCOPES = {
+        Scope.READ_ACCOUNT, Scope.READ_TRADING, Scope.WRITE_TRADING_PAPER, Scope.STREAM_MARKET, Scope.STREAM_TRADING,
+    };
 
-    App(String api, String address, List<String> clientAddresses) {
-        gate = new Gate(api, address, "traderspost-java-server", clientAddresses);
+    private final Alerts alerts = new Alerts(Alerts::print);
+
+    /**
+     * Called when your code begins for a person: when their app opens live data, or with ALWAYS_ON as soon as they signed in and after each restart. What
+     * it subscribes to goes on until they close the app, or with ALWAYS_ON for as long as they are signed in.
+     */
+    private void start(Person who) {
+        who.subscribe(StreamSubscription.ordersAndPositions());
+        // Prices for a strategy of your own come the same way, from the data of TradersPost or of a broker account:
+        //
+        //     who.subscribe(StreamSubscription.bars(BarTimeframe._1M, "AAPL").sources("traderspost"));
     }
 
-    static App fromEnvironment(List<String> args) {
-        // With --demo it talks to the pretend TradersPost server that `npm run demo` of the client starts.
-        var api = args.contains("--demo") ? "http://127.0.0.1:8898" : "https://api.traderspost.io";
-
-        return new App(
-            setting("TRADERSPOST_BASE_URL", api),
-            setting("ADDRESS", "http://127.0.0.1:" + port()),
-            List.of(setting("CLIENT_ADDRESSES", CLIENT_ADDRESSES).trim().split("\\s+")));
+    /**
+     * Gets all of it, in order: orders, positions and prices. {@code who.client()} is the SDK for the person. The thread is interrupted when your code must
+     * stop for them, as another process may go on with it.
+     */
+    private void happened(Person who, StreamEvent event) {
+        alerts.happened(who, event);
     }
 
-    static int port() {
-        return Integer.parseInt(setting("PORT", "8000"));
+    /** Called before the client changes something, such as an order. Throw a {@code Refused} to refuse it, or change its body. */
+    private void before(Change change) {}
+
+    /** A call of your own. */
+    private Answer hello(Request request, Person who) {
+        return Answer.json(Map.of("hello", who.name()));
     }
 
-    static String setting(String name, String otherwise) {
-        var value = System.getenv(name);
-
-        return value == null || value.isEmpty() ? otherwise : value;
-    }
-
-    /** A call of your own, made with the SDK for the person who is signed in. Your server starts here. */
-    private Answer hello(HttpExchange exchange) throws IOException {
-        Gate.only("GET", exchange);
-        try (var traderspost = gate.traderspost(exchange)) {
-            return Answer.json(200, Map.of("hello", traderspost.account().get().getName()));
+    Relay relay(Settings settings, Store store) {
+        var with = Relay.builder()
+            .name("traderspost-java-server")
+            .api(settings.api())
+            .address(settings.address())
+            .clientAddresses(settings.clientAddresses())
+            .allow(ALLOWED)
+            .scopes(SCOPES)
+            .alwaysOn(settings.alwaysOn())
+            .start(this::start)
+            .happened(this::happened)
+            .before(this::before);
+        if (store != null) {
+            with.store(store, settings.secret());
         }
-    }
+        var relay = with.build();
+        relay.handle("GET /hello", this::hello);
 
-    private Answer route(HttpExchange exchange) throws IOException {
-        return switch (Gate.path(exchange)) {
-            case "/hello" -> hello(exchange);
-            default -> gate.answer(exchange);
-        };
-    }
-
-    HttpServer start(InetSocketAddress at) throws IOException {
-        System.setProperty("sun.net.httpserver.nodelay", "true"); // without it each answer can wait 40 ms
-        var server = HttpServer.create(at, 0);
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
-        server.createContext("/", this::handle);
-        server.start();
-
-        return server;
-    }
-
-    private void handle(HttpExchange exchange) throws IOException {
-        try (exchange) {
-            var answer = exchange.getRequestMethod().equals("OPTIONS") ? Answer.empty(204) : answer(exchange);
-            var headers = exchange.getResponseHeaders();
-            answer.headers().forEach(headers::set);
-            // Any page may ask, as only the client has a token. There are no cookies.
-            headers.set("Access-Control-Allow-Origin", "*");
-            headers.set("Access-Control-Expose-Headers", "*");
-            headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE");
-            var asked = exchange.getRequestHeaders().getFirst("Access-Control-Request-Headers");
-            if (asked != null) {
-                headers.set("Access-Control-Allow-Headers", asked);
-            }
-            var hasBody = answer.body().length > 0 && !exchange.getRequestMethod().equals("HEAD");
-            exchange.sendResponseHeaders(answer.status(), hasBody ? answer.body().length : -1);
-            if (hasBody) {
-                exchange.getResponseBody().write(answer.body());
-            }
-        }
-    }
-
-    private Answer answer(HttpExchange exchange) throws IOException {
-        try {
-            return route(exchange);
-        } catch (Refused refused) {
-            return refused.answer();
-        } catch (TradersPostException error) {
-            return failed(error);
-        } catch (RuntimeException error) {
-            // Without its message, which can have an address or a token in it.
-            System.err.println("A call failed: " + error.getClass().getName() + " at " + error.getStackTrace()[0]);
-
-            return new Refused(500, "server_error", "This server made a mistake.").answer();
-        }
-    }
-
-    /** TradersPost refused a call of your own, or did not answer. */
-    private static Answer failed(TradersPostException error) {
-        var status = error instanceof TradersPostApiException && error.getStatus() >= 400 ? error.getStatus() : 502;
-
-        return new Refused(status, "traderspost_failed", "TradersPost did not do this.").answer();
+        return relay;
     }
 }
