@@ -11,11 +11,48 @@
         <exec.mainClass>app.Main</exec.mainClass>
     </properties>
 
+    <!-- The relay is not on Maven Central yet. When it is, delete this. Central comes first, so that everything else is taken from there. -->
+    <repositories>
+        <repository>
+            <id>central</id>
+            <url>https://repo.maven.apache.org/maven2</url>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+        <repository>
+            <id>traderspost-relay</id>
+            <url>https://raw.githubusercontent.com/TradersPost/traderspost-java-relay/maven/</url>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+    </repositories>
+
     <dependencies>
+        <!-- It brings the TradersPost Java SDK, in the version that it was tested with. -->
         <dependency>
             <groupId>io.traderspost</groupId>
-            <artifactId>traderspost-sdk</artifactId>
-            <version>0.6.0</version>
+            <artifactId>traderspost-relay</artifactId>
+            <version>0.1.0</version>
+        </dependency>
+        <!-- Where sign-ins are kept: see Postgres.java. -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>42.7.15</version>
+        </dependency>
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
+            <version>7.1.0</version>
+        </dependency>
+        <!-- Prints what is logged. -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-simple</artifactId>
+            <version>2.0.20</version>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
